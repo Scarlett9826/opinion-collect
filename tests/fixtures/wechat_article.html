@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>示例文章标题</title>
+</head>
+<body>
+<h1 class="rich_media_title" id="activity-name">示例文章标题</h1>
+<div id="js_name">示例公众号</div>
+<div class="rich_media_meta_list"><span id="publish_time">2026-12-09</span></div>
+<div class="rich_media_content" id="js_content">
+<p>这是一段用于回归测试的示例正文，结构与真实公众号文章一致，但不含任何真实内容。</p>
+<p>第二段用于让正文长度超过解析器设定的最小阈值，从而验证正文提取、标题兜底与字段解析三条路径。</p>
+<p>微信页面会在脚本里下发若干变量：公众号标识、文章 mid、idx、发布时间、留言区 id 等。解析器依赖这些变量判断是否具备留言能力，因此这里按真实写法保留同样的语法形态。</p>
+<p>页面中还会出现 htmlDecode 包裹的昵称、带单引号和回退值的 comment_id，这两种写法在真实页面上都存在过，回归测试需要覆盖。</p>
+<p>最后一段用于凑足长度，确保正文提取结果稳定大于八百字符，避免阈值边界带来的偶发失败。</p>
+<p>正文提取的实现会先定位 js_content 容器，再在其后寻找脚本标签或二维码区域作为结束边界，因此样例中保留了这两类边界元素。</p>
+<p>标题解析有多条路径：优先取脚本变量，取不到时退回 rich_media_title 元素，再取不到才读 og:title。样例同时保留三种标记，用于验证优先级。</p>
+<p>发布时间来自脚本中的 ct 变量，为十位秒级时间戳。解析器只接受十位以上的纯数字，避免把相对时间或空值误当作绝对时间。</p>
+<p>留言能力由公众号标识、文章标识与 comment_id 三者共同决定，缺任意一项即判定为不可采集，并在记录中写明原因而不是记成零条留言。</p>
+<p>以上说明仅描述解析器的行为，不涉及任何真实账号、文章或用户信息，样例内容可安全用于公开仓库的回归测试。</p>
+</div>
+<div id="js_pc_qr_code" class="qr_code_pc"></div>
+<script>
+  var biz = ""||"MzIwOTc2ODc1NQ==";
+  var mid = "" || ""|| "2247484727";
+  var idx = "" || "" || "1";
+  var ct = "1796774689";
+  var appmsgid = "" || "";
+  var nickname = htmlDecode("示例公众号");
+  var user_name = "gh_example0001";
+  var msg_title = "示例文章标题";
+  var comment_id = '4818119612779413505' || '0';
+  var msg_desc = "示例摘要";
+</script>
+</body>
+</html>

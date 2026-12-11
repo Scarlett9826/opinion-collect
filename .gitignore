@@ -1,0 +1,15 @@
+# 采集什么、忽略什么
+data/
+.profiles/
+cookies.txt
+*.env
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+*.log
+report.md
+bundle.json
+unified.jsonl
