@@ -415,7 +415,37 @@ def collect_wechat_sogou(data: Path, args) -> int:
     return 0 if rows else 1
 
 
+def collect_wechat_lingowhale(data: Path, args) -> int:
+    """语鲸：按公众号频道取标题 + AI 摘要（无正文）。"""
+    import asyncio
+    from oc import lingowhale, session
+
+    plan = load_plan(data, args.plan)
+    terms = keywords.search_terms(plan) if plan else []
+    if args.query:
+        terms.insert(0, args.query)
+    terms = [x for x in dict.fromkeys(terms) if x][:args.max_queries]
+    if not terms:
+        log("wechat: 没有检索词，用 --query 或先运行 plan")
+        return 1
+
+    channels = list(getattr(args, "channel", []) or [])
+    profile = getattr(args, "profile", "") or ".profiles/lingowhale"
+
+    async def run():
+        async with session.page_session(profile=profile, headless=True) as page:
+            return await lingowhale.collect(page, terms, channels=channels or None,
+                                            per_channel=args.max_items, pages=getattr(args,'channel_pages',5), log=log)
+
+    rows = asyncio.run(run())
+    merge_jsonl(raw_path(data, "wechat"), rows)
+    log(f"wechat: 语鲸通道新增 {len(rows)} 条（标题+摘要）")
+    return 0 if rows else 1
+
+
 def collect_wechat(data: Path, args) -> int:
+    if getattr(args, "lingowhale", False):
+        return collect_wechat_lingowhale(data, args)
     if getattr(args, "sogou", False):
         return collect_wechat_sogou(data, args)
     if not getattr(args, "profile", ""):
@@ -927,6 +957,12 @@ def main() -> int:
                    help="每行一个公众号链接的文本文件（批量）")
     c.add_argument("--discover", action="store_true",
                    help="从今日热榜的微信热文榜自动发现文章链接")
+    c.add_argument("--lingowhale", action="store_true",
+                   help="经语鲸按公众号频道取标题+AI摘要（无正文）")
+    c.add_argument("--channel-pages", type=int, default=5,
+                   help="语鲸每个频道往回翻几页（每页 15 条）")
+    c.add_argument("--channel", action="append", default=[],
+                   help="语鲸频道名，可重复（默认内置一批 AI 媒体）")
     c.add_argument("--sogou", action="store_true",
                    help="经搜狗微信搜索按关键词发现文章（有头浏览器，可能需要人工过验证码）")
     c.add_argument("--gap", type=float, default=5.0,
@@ -954,7 +990,7 @@ def main() -> int:
     lg = sub.add_parser("login", help="打开浏览器人工登录并保存会话")
     lg.add_argument("platform",
                     choices=["x", "bilibili", "zhihu", "xiaohongshu",
-                             "weibo", "douyin"])
+                             "weibo", "douyin", "weread"])
     lg.add_argument("--profile", default=".profiles/x")
 
     i = sub.add_parser("import", help="导入 crawler-playbook 已采数据")

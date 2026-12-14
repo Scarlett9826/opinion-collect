@@ -33,6 +33,12 @@ SITES = {
         "verify": "https://weibo.com/ajax/profile/info",
         "ok": lambda j: bool(((j or {}).get("data") or {}).get("user")),
     },
+    "weread": {
+        "url": "https://weread.qq.com/",
+        "verify": "https://weread.qq.com/web/shelf/sync",
+        # 书架接口在有登录态时返回 books，未登录返回 400/errcode
+        "ok": lambda j: isinstance((j or {}).get("books"), list),
+    },
     "douyin": {
         "url": "https://www.douyin.com/",
         "verify": "https://www.douyin.com/aweme/v1/web/im/user/info/",
