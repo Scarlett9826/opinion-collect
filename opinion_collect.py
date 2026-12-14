@@ -29,7 +29,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from oc import bridge, chrome, keywords, official, reddit, wechat, xsource  # noqa: E402
+from oc import (bridge, chrome, keywords, official, reddit, wechat,  # noqa: E402
+                 xsource)
+from oc.core import merge_jsonl  # noqa: E402
 from oc.core import (NO_COMMENT_PLATFORMS, PLATFORMS, Fetcher, audit,  # noqa: E402
                      audit_markdown, read_jsonl, resolve_depth, write_jsonl)
 
@@ -143,19 +145,127 @@ def collect_x(data: Path, args) -> int:
             log(f"x: 窗口外丢弃 {dropped} 条（抓到的最近一条 "
                 f"{_dt.fromtimestamp(newest, tz=_tz.utc):%Y-%m-%d}）")
         rows = kept
-    write_jsonl(raw_path(data, "x"), rows)
+    merge_jsonl(raw_path(data, "x"), rows)
     log(f"x: {len(rows)} 条记录 -> {raw_path(data, 'x')}")
     return 0
 
 
 def cmd_login(args) -> int:
     import asyncio
-    from oc import xbrowser
-    if args.platform != "x":
-        log("目前只支持 login x")
-        return 1
-    ok = asyncio.run(xbrowser.login(args.profile))
+    from oc import login_sites, xbrowser
+    if args.platform == "x":
+        ok = asyncio.run(xbrowser.login(args.profile))
+    else:
+        ok = asyncio.run(login_sites.login(args.profile, args.platform, log=log))
+    log(f"会话目录：{args.profile}")
     return 0 if ok else 1
+
+
+
+# ------------------------------------------------------------------ 原生站点
+
+SITE_CONF = {
+    "bilibili": {"home": "https://www.bilibili.com/", "domain": "bilibili.com"},
+    "zhihu": {"home": "https://www.zhihu.com/", "domain": "zhihu.com"},
+    "xiaohongshu": {"home": "https://www.xiaohongshu.com", "domain": "xiaohongshu.com"},
+    "weibo": {"home": "https://m.weibo.cn/", "domain": "weibo.com"},
+    "douyin": {"home": "https://www.douyin.com/", "domain": "douyin.com"},
+}
+
+
+def collect_plain(data: Path, args, site: str) -> int:
+    """HN / YouTube：不需要浏览器的两个源。"""
+    from oc import hn, youtube
+
+    plan = load_plan(data, args.plan)
+    terms = keywords.search_terms(plan) if plan else []
+    if args.query:
+        terms.insert(0, args.query)
+    terms = [x for x in dict.fromkeys(terms) if x][:getattr(args, "max_queries", 5)]
+    if not terms:
+        log(f"{site}: 没有检索词，用 --query 或先运行 plan")
+        return 1
+    fetch = Fetcher(min_interval=1.0, retries=3, timeout=45)
+    if site == "hn":
+        rows = hn.collect(fetch, terms, limit=args.max_items * 4,
+                          max_threads=args.max_items, log=log)
+    else:
+        rows = youtube.collect(terms, max_videos=args.max_items,
+                               max_comments=args.comment_limit or 300, log=log)
+    merge_jsonl(raw_path(data, site), rows)
+    log(f"{site}: {len(rows)} 条记录 -> {raw_path(data, site)}")
+    return 0 if rows else 1
+
+
+def collect_site(data: Path, args, site: str) -> int:
+    """用原生采集器抓 B站 / 知乎 / 小红书，不经过 MediaCrawler。"""
+    import asyncio
+    from oc import bili, session, xhs, zhihu
+
+    plan = load_plan(data, args.plan)
+    terms = keywords.search_terms(plan) if plan else []
+    if args.query:
+        terms.insert(0, args.query)
+    terms = [x for x in dict.fromkeys(terms) if x][:getattr(args, "max_queries", 5)]
+    if not terms:
+        log(f"{site}: 没有检索词，用 --query 或先运行 plan")
+        return 1
+
+    cfg = SITE_CONF[site]
+    if site == "xiaohongshu" and hasattr(args, "profile"):
+        from oc import xhs as _xhs
+        left = _xhs.cooldown_left(args.profile)
+        if left > 0 and not getattr(args, "force", False):
+            log(f"{site}: 距上次采集不足 {_xhs.COOLDOWN_MIN} 分钟（还差 {left//60} 分 {left%60} 秒）。"
+                "频繁访问会触发风控；确需继续请加 --force")
+            return 1
+    cookies = None
+    profile = getattr(args, "profile", "") or f".profiles/{site}"
+    # 小红书的会话绑设备，把 Chrome 的 cookie 注进来会被判"设备登录超限"，
+    # 因此它只认自己扫码登录过的 profile。
+    need_profile = site == "xiaohongshu"
+    if getattr(args, "from_chrome", False) and not need_profile:
+        cookies = chrome.cookies_from_chrome(domains=(cfg["domain"],))
+        log(f"{site}: 复用本机 Chrome 登录态（{len(cookies)} 条 cookie）")
+        profile = None
+    elif getattr(args, "cookie", ""):
+        cookies = xbrowser.load_cookie_file(args.cookie) or None
+        log(f"{site}: 用 cookie 文件（{len(cookies or [])} 条）")
+        profile = None
+    else:
+        log(f"{site}: 用持久化 profile {profile}（没有则先运行 login {site}）")
+
+    async def run():
+        async with session.page_session(profile=profile, cookies=cookies,
+                                        headless=args.headless) as page:
+            await page.goto(cfg["home"], wait_until="domcontentloaded", timeout=60000)
+            await page.wait_for_timeout(1500)
+            if site == "bilibili":
+                return await bili.collect(page, terms, max_videos=args.max_items,
+                                          reply_pages=args.comment_pages, log=log)
+            if site == "zhihu":
+                return await zhihu.collect(page, terms, max_items=args.max_items,
+                                           comment_pages=args.comment_pages, log=log)
+            if site == "weibo":
+                from oc import weibo
+                return await weibo.search(page, terms, limit=args.max_items * 5, log=log)
+            if site == "douyin":
+                from oc import douyin
+                return await douyin.search(page, terms, max_videos=args.max_items,
+                                           comment_scrolls=args.comment_pages, log=log)
+            return await xhs.collect(page, terms, max_notes=args.max_items,
+                                     comment_scrolls=args.comment_pages,
+                                     with_comments=getattr(args, "with_comments", False),
+                                     log=log)
+
+    rows = asyncio.run(run())
+    if site == "xiaohongshu" and hasattr(args, "profile"):
+        from oc import xhs as _xhs
+        _xhs.mark_run(args.profile)
+    merge_jsonl(raw_path(data, site), rows)
+    log(f"{site}: {len(rows)} 条记录 -> {raw_path(data, site)}")
+    return 0 if rows else 1
+
 
 
 # ------------------------------------------------------------------ plan
@@ -192,7 +302,7 @@ def collect_official(data: Path, args) -> int:
         return 1
     fetch = Fetcher(min_interval=0.8, timeout=40)
     rows = official.collect(fetch, plan, urls=args.url)
-    write_jsonl(raw_path(data, "official"), rows)
+    merge_jsonl(raw_path(data, "official"), rows)
     hf = sum(1 for r in rows if r["extra"].get("subsource") == "huggingface")
     gh = sum(1 for r in rows if r["extra"].get("subsource") == "github")
     web = sum(1 for r in rows if r["extra"].get("subsource") == "web")
@@ -211,23 +321,38 @@ def collect_reddit_plan(data: Path, args) -> int:
     fetch = Fetcher(min_interval=1.2, timeout=40)
     subs = args.subreddit or []
     seen: dict[str, dict] = {}
+    blocked = bool(getattr(args, "backend", "") == "arctic")
     for q in queries[:args.max_queries]:
-        got = reddit.search_posts(fetch, q, subreddits=subs,
-                                  since=args.since, until=args.until,
-                                  limit=args.limit)
+        got: list[dict] = []
+        if not blocked:
+            try:
+                got = reddit.search_posts(fetch, q, subreddits=subs,
+                                          since=args.since, until=args.until,
+                                          limit=args.limit)
+            except RuntimeError as e:
+                if "429" in str(e):
+                    blocked = True
+                    log("  reddit: PullPush 限流（429），改用 Arctic Shift 备用通道")
+                else:
+                    raise
         log(f"  reddit query「{q}」-> {len(got)} posts")
         for p in got:
             seen.setdefault(str(p.get("id")), p)
+    if blocked and not seen:
+        seen = {str(p["id"]): p for p in
+                reddit.arctic_posts(fetch, queries, subs=subs or None)}
+        log(f"  reddit: Arctic Shift 命中 {len(seen)} 条")
     posts = list(seen.values())[:args.limit]
     comments: dict[str, list[dict]] = {}
     for i, p in enumerate(posts, 1):
         pid = str(p.get("id"))
-        got = reddit.fetch_comments(fetch, pid, max_pages=args.comment_pages)
+        got = reddit.fetch_comments(fetch, pid, max_pages=args.comment_pages) \
+            if not blocked else reddit.arctic_comments(fetch, pid)
         comments[pid] = got
         log(f"  [{i}/{len(posts)}] {pid} comments={len(got)} "
             f"(reported {p.get('num_comments')})")
     rows = reddit.to_records(posts, comments)
-    write_jsonl(raw_path(data, "reddit"), rows)
+    merge_jsonl(raw_path(data, "reddit"), rows)
     log(f"wrote {len(rows)} records -> {raw_path(data, 'reddit')}")
     return 0
 
@@ -248,18 +373,41 @@ def collect_reddit(data: Path, args) -> int:
     comments: dict[str, list[dict]] = {}
     for i, p in enumerate(posts, 1):
         pid = str(p.get("id"))
-        got = reddit.fetch_comments(fetch, pid, max_pages=args.comment_pages)
+        got = reddit.fetch_comments(fetch, pid, max_pages=args.comment_pages) \
+            if not blocked else reddit.arctic_comments(fetch, pid)
         comments[pid] = got
         log(f"  [{i}/{len(posts)}] {pid} comments={len(got)} "
             f"(reported {p.get('num_comments')})")
     rows = reddit.to_records(posts, comments)
-    write_jsonl(raw_path(data, "reddit"), rows)
+    merge_jsonl(raw_path(data, "reddit"), rows)
     log(f"wrote {len(rows)} records -> {raw_path(data, 'reddit')}")
     return 0
 
 
 def collect_wechat(data: Path, args) -> int:
-    fetch = Fetcher(min_interval=1.5, timeout=30, cookie_file=args.cookie or None)
+    if not getattr(args, "profile", ""):
+        args.profile = ".profiles/wechat"
+    urls = list(getattr(args, "url", []) or [])
+    path = getattr(args, "url_file", "")
+    if path:
+        from pathlib import Path as _P
+        fp = _P(path).expanduser()
+        if not fp.exists():
+            log(f"wechat: 找不到 {fp}")
+        else:
+            urls += [ln.strip() for ln in fp.read_text(encoding="utf-8").splitlines()
+                     if ln.strip() and not ln.strip().startswith("#")]
+    if getattr(args, "discover", False):
+        from oc import wechat_discover
+        found = wechat_discover.tophub_links(Fetcher(min_interval=1.0, retries=2, timeout=25))
+        log(f"wechat: 今日热榜发现 {len(found)} 条公众号文章")
+        urls += found
+    if urls and not getattr(args, "url", None):
+        args.url = urls
+    # 公众号对请求密度很敏感：并发或连发会直接返回验证页
+    gap = max(3.0, float(getattr(args, "gap", 5.0) or 5.0))
+    fetch = Fetcher(min_interval=gap, timeout=30, retries=2,
+                    cookie_file=args.cookie or None)
     articles: list[dict] = []
 
     if args.from_playbook:
@@ -295,8 +443,17 @@ def collect_wechat(data: Path, args) -> int:
                                            headless=args.headless, on_log=log):
             browser_pages[item["url"]] = item
 
+    import random
+    import time
+
+    consecutive_verify = 0
     for i, art in enumerate(articles, 1):
         url = art.get("url", "")
+        if consecutive_verify >= 3:
+            log(f"wechat: 连续 {consecutive_verify} 篇被要求验证，判定为限流，停止剩余 {len(articles)-i+1} 篇")
+            break
+        if i > 1:
+            time.sleep(random.uniform(gap, gap + 4))
         if not url.startswith("http"):
             continue
 
@@ -315,7 +472,9 @@ def collect_wechat(data: Path, args) -> int:
             failed.append({"url": url, "status": st,
                            "title_hint": art.get("title", "")})
             log(f"  [{i}/{len(articles)}] FAIL {st} {url[:70]}")
+            consecutive_verify = consecutive_verify + 1 if "verify" in st else 0
             continue
+        consecutive_verify = 0
 
         pid = meta["article_id"]
         got, cst = wechat.fetch_comments(fetch, meta, limit=args.comment_limit)
@@ -333,7 +492,7 @@ def collect_wechat(data: Path, args) -> int:
             f"comments={len(got)} ({cst}) {meta.get('title','')[:26]}")
 
     rows = wechat.to_records(posts, comments, status)
-    write_jsonl(raw_path(data, "wechat"), rows)
+    merge_jsonl(raw_path(data, "wechat"), rows)
     if failed:
         write_jsonl(data / "raw" / "wechat_failed.jsonl", failed)
         log(f"失败 {len(failed)} 篇，明细见 data/raw/wechat_failed.jsonl")
@@ -426,6 +585,172 @@ def cmd_export(data: Path, args) -> int:
     md, js = report.write(data, rows, plan)
     log(f"已写出 {md}")
     log(f"已写出 {js}")
+    return 0
+
+
+
+
+
+
+def cmd_harvest(data: Path, args) -> int:
+    """错峰采集：不同平台互不影响，按最早可执行时间调度，不空等。"""
+    import threading
+    import time
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from types import SimpleNamespace
+    from oc import scheduler
+
+    plan = load_plan(data, args.plan)
+    terms = keywords.search_terms(plan) if plan else []
+    if args.query:
+        terms.insert(0, args.query)
+    terms = [x for x in dict.fromkeys(terms) if x][:args.max_queries]
+    if not terms:
+        log("harvest: 没有检索词，先跑 plan 或用 --query")
+        return 1
+
+    platforms = [p.strip() for p in args.platforms.split(",") if p.strip()]
+    platforms = [p for p in platforms if p in scheduler.POLICIES]
+    jobs = scheduler.build_jobs(platforms, terms, per_job=3)
+    state = scheduler.State(data / "harvest_state.json").load()
+    for saved in state.jobs:                      # 续跑：恢复已完成标记
+        for job in jobs:
+            if job.platform == saved.get("platform") and job.terms == saved.get("terms"):
+                job.done = saved.get("done", False)
+                job.attempts = saved.get("attempts", 0)
+
+    if args.dry_run:
+        for job in scheduler.order(jobs):
+            ok, why = state.can_run(job.platform)
+            print(f"  {job.platform:12s} {job.terms[0][:24]:26s} "
+                  f"{'可跑' if ok else '暂缓(' + why + ')'}")
+        print(f"共 {len(jobs)} 个任务")
+        return 0
+
+    def run_one(job) -> int:
+        quota = scheduler.POLICIES[job.platform]["quota"]
+        ns = SimpleNamespace(
+            query=job.terms[0], plan=args.plan, max_queries=len(job.terms),
+            subreddit=[], limit=quota, since=None, until=None,
+            comment_pages=2, comment_limit=quota * 20,
+            url=[], url_file="", discover=False, gap=6.0,
+            from_playbook="", cookie=args.cookie, from_chrome=args.from_chrome,
+            cdp="", browser=False, profile=f".profiles/{job.platform}",
+            headless=args.headless, max_scrolls=2, with_replies=True,
+            max_threads=2, max_items=quota, force=False,
+        )
+        try:
+            if job.platform == "official":
+                return collect_official(data, ns)
+            if job.platform == "reddit":
+                return collect_reddit(data, ns)
+            if job.platform in ("hn", "youtube"):
+                return collect_plain(data, ns, job.platform)
+            if job.platform == "x":
+                return collect_x(data, ns)
+            return collect_site(data, ns, job.platform)
+        except SystemExit:                        # 被风控/未登录
+            return 1
+
+    deadline = time.time() + args.minutes * 60
+    lock = threading.Lock()
+    inflight: set[str] = set()
+    done_count = 0
+    parallel = max(1, args.parallel)
+
+    with ThreadPoolExecutor(max_workers=parallel) as pool:
+        futures: dict = {}
+        while time.time() < deadline:
+            # 填满空闲槽位：同一平台同时只允许一个任务在跑
+            with lock:
+                for job in scheduler.order([j for j in jobs if not j.done]):
+                    if len(futures) >= parallel:
+                        break
+                    if job.platform in inflight:
+                        continue
+                    ok, _ = state.can_run(job.platform)
+                    if not ok:
+                        continue
+                    inflight.add(job.platform)
+                    fut = pool.submit(run_one, job)
+                    futures[fut] = job
+
+            if not futures:
+                job, wait_s = scheduler.next_ready(
+                    state, [j for j in jobs if not j.done])
+                if job is None and wait_s <= 0:
+                    break
+                sleep_for = min(wait_s, max(1.0, deadline - time.time()))
+                log(f"harvest: 暂无可执行任务，{int(sleep_for)}s 后继续")
+                time.sleep(sleep_for)
+                continue
+
+            finished, _ = wait(list(futures), timeout=10,
+                               return_when=FIRST_COMPLETED)
+            for fut in finished:
+                job = futures.pop(fut)
+                try:
+                    rc = fut.result()
+                except Exception as e:  # noqa: BLE001
+                    log(f"harvest: {job.platform} 异常 {type(e).__name__}")
+                    rc = 1
+                with lock:
+                    state.mark(job.platform, ok=(rc == 0))
+                    inflight.discard(job.platform)
+                job.attempts += 1
+                job.done = True               # 每轮只做一次，避免无节制重复
+                with lock:
+                    state.jobs = [{"platform": j.platform, "terms": j.terms,
+                                   "done": j.done, "attempts": j.attempts} for j in jobs]
+                    state.save()
+                done_count += 1
+
+        for fut in list(futures):
+            fut.cancel()
+
+    left = sum(1 for j in jobs if not j.done)
+    log(f"harvest: 本轮完成 {done_count} 个任务，剩余 {left} 个")
+    return 0
+
+
+def cmd_hot(data: Path, args) -> int:
+    """热搜/热榜：微博、X、抖音、小红书。"""
+    import asyncio
+    from oc import hotsearch, session
+
+    sites = [s.strip() for s in (args.platform or "weibo,x,douyin").split(",") if s.strip()]
+    out_dir = data / "hot"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fetch = Fetcher(min_interval=1.0, retries=2, timeout=30)
+
+    for site in sites:
+        rows: list[dict] = []
+        try:
+            if site == "douyin":
+                rows = hotsearch.douyin(fetch, limit=args.limit)
+            elif site in ("weibo", "x"):
+                async def run(site=site):
+                    dom = "x.com" if site == "x" else "weibo.com"
+                    try:
+                        cks = chrome.cookies_from_chrome(domains=(dom,))
+                    except Exception:  # noqa: BLE001
+                        cks = None
+                    async with session.page_session(cookies=cks or None,
+                                                   headless=args.headless) as page:
+                        if site == "weibo":
+                            return await hotsearch.weibo(page, limit=args.limit)
+                        return await hotsearch.x_trending(page, limit=args.limit)
+                rows = asyncio.run(run())
+            else:
+                log(f"hot: {site} 暂不支持")
+                continue
+        except Exception as e:  # noqa: BLE001
+            log(f"hot {site}: 失败 {type(e).__name__} {str(e)[:80]}")
+            continue
+        write_jsonl(out_dir / f"{site}.jsonl", rows)
+        log(f"hot {site}: {len(rows)} 条")
+        for r in rows[:5]:
+            log(f"    {r['extra'].get('rank','')}. {r['text'][:40]}")
     return 0
 
 
@@ -550,9 +875,12 @@ def main() -> int:
     p.add_argument("--url", action="append", default=[], help="额外的官方页面 URL")
 
     c = sub.add_parser("collect", help="实时采集")
-    c.add_argument("platform", choices=["reddit", "wechat", "official", "x"])
+    c.add_argument("platform", choices=["reddit", "wechat", "official", "x", "bilibili",
+                                        "zhihu", "xiaohongshu", "weibo",
+                                        "douyin", "hn", "youtube"])
     c.add_argument("--query", default="")
-    c.add_argument("--plan", default="", help="plan.json 路径（默认 data/plan.json）")
+    c.add_argument("--plan", nargs="?", const="", default="",
+                   help="plan.json 路径（默认 data/plan.json）")
     c.add_argument("--max-queries", type=int, default=6, help="最多使用几个扩展词")
     c.add_argument("--subreddit", action="append", default=[])
     c.add_argument("--limit", type=int, default=50)
@@ -560,21 +888,35 @@ def main() -> int:
     c.add_argument("--until", type=int, default=None)
     c.add_argument("--comment-pages", type=int, default=6)
     c.add_argument("--comment-limit", type=int, default=100)
-    c.add_argument("--url", action="append", default=[])
+    c.add_argument("--url", action="append", default=[],
+                   help="公众号文章链接，可重复")
+    c.add_argument("--url-file", default="",
+                   help="每行一个公众号链接的文本文件（批量）")
+    c.add_argument("--discover", action="store_true",
+                   help="从今日热榜的微信热文榜自动发现文章链接")
+    c.add_argument("--gap", type=float, default=5.0,
+                   help="公众号两次抓取之间的最小间隔秒数（默认 5）")
     c.add_argument("--from-playbook", default="")
     c.add_argument("--cookie", default="", help="Netscape 格式 cookies.txt，可选")
     c.add_argument("--from-chrome", action="store_true", help="直接复用本机 Chrome 的登录态")
     c.add_argument("--cdp", default="", help="接管已开调试端口的 Chrome，如 http://127.0.0.1:9222")
     c.add_argument("--browser", action="store_true",
                    help="用真实浏览器打开（搜狗跳转链必须用这个）")
-    c.add_argument("--profile", default=".profiles/wechat", help="浏览器持久化配置目录")
+    c.add_argument("--profile", default="", help="浏览器持久化配置目录（默认 .profiles/<平台>）")
     c.add_argument("--headless", action="store_true")
     c.add_argument("--max-scrolls", type=int, default=4, help="X 每页滚动次数")
     c.add_argument("--with-replies", action="store_true", help="X 逐条打开推文抓回复")
     c.add_argument("--max-threads", type=int, default=5, help="最多展开多少条推文")
+    c.add_argument("--max-items", type=int, default=8, help="B站/知乎/小红书 抓多少条主内容")
+    c.add_argument("--force", action="store_true", help="跳过小红书采集冷却（可能触发风控）")
+    c.add_argument("--backend", default="", help="reddit 指定通道：arctic（PullPush 限流时用）")
+    c.add_argument("--with-comments", action="store_true",
+                   help="小红书：逐条打开笔记抓评论（会增加请求，默认关闭）")
 
     lg = sub.add_parser("login", help="打开浏览器人工登录并保存会话")
-    lg.add_argument("platform", choices=["x"])
+    lg.add_argument("platform",
+                    choices=["x", "bilibili", "zhihu", "xiaohongshu",
+                             "weibo", "douyin"])
     lg.add_argument("--profile", default=".profiles/x")
 
     i = sub.add_parser("import", help="导入 crawler-playbook 已采数据")
@@ -586,6 +928,23 @@ def main() -> int:
     sub.add_parser("audit", help="输出层级与覆盖率")
     sub.add_parser("export", help="导出 report.md 与 bundle.json")
     sub.add_parser("status", help="检查各数据源就绪情况")
+    hv = sub.add_parser("harvest", help="错峰采集：任务打散到时间轴，避免单站集中请求")
+    hv.add_argument("--plan", nargs="?", const="", default="")
+    hv.add_argument("--query", default="")
+    hv.add_argument("--platforms", default="official,hn,reddit,youtube,bilibili,weibo,x")
+    hv.add_argument("--max-queries", type=int, default=12)
+    hv.add_argument("--minutes", type=float, default=30)
+    hv.add_argument("--parallel", type=int, default=3,
+                    help="不同平台可并发数（同平台始终串行）")
+    hv.add_argument("--from-chrome", action="store_true")
+    hv.add_argument("--cookie", default="")
+    hv.add_argument("--headless", action="store_true")
+    hv.add_argument("--dry-run", action="store_true")
+
+    h = sub.add_parser("hot", help="抓热搜/热榜（微博、X、抖音）")
+    h.add_argument("--platform", default="weibo,x,douyin", help="逗号分隔")
+    h.add_argument("--limit", type=int, default=20)
+    h.add_argument("--headless", action="store_true")
 
     r = sub.add_parser("run", help="一条命令跑完整流程")
     r.add_argument("query", help="模型/产品名")
@@ -624,6 +983,10 @@ def main() -> int:
             return collect_reddit(data, a)
         if a.platform == "x":
             return collect_x(data, a)
+        if a.platform in SITE_CONF:
+            return collect_site(data, a, a.platform)
+        if a.platform in ("hn", "youtube"):
+            return collect_plain(data, a, a.platform)
         return collect_wechat(data, a)
     if a.cmd == "import":
         return import_playbook(data, a.platform, a)
@@ -631,6 +994,10 @@ def main() -> int:
         return cmd_normalize(data, a)
     if a.cmd == "export":
         return cmd_export(data, a)
+    if a.cmd == "harvest":
+        return cmd_harvest(data, a)
+    if a.cmd == "hot":
+        return cmd_hot(data, a)
     if a.cmd == "status":
         return cmd_status(data, a)
     if a.cmd == "run":

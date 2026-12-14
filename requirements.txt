@@ -1,2 +1,4 @@
 playwright>=1.40
 cryptography>=42.0
+yt-dlp>=2024.1
+youtube-comment-downloader>=0.1.70

@@ -1,24 +1,29 @@
 # opinion-collect
 
-一个命令行工具：把一次模型/产品发布在六个平台上引发的公开讨论采下来，统一成同一套结构，
+把一次模型/产品发布在**十个平台**上引发的公开讨论采下来，统一成同一套结构，
 **一级评论和二级（及更深）回复都落到 `depth` 字段**；同时采集官方物料，供后续做舆论分析。
 
-覆盖：小红书、B站、知乎、微信公众号、X、Reddit，外加官方物料（HuggingFace / GitHub / 官网）。
+覆盖：小红书、B站、知乎、微博、微信公众号、抖音、YouTube、X、Reddit、Hacker News，外加官方物料（HuggingFace / GitHub / 官网）。
 
-> 只取公开可见内容；不绕过访问控制，不请求账号密码。请自行确认目标平台条款与本地法规。
+> 只取公开可见内容；不绕过登录、不破解签名。请自行确认目标平台条款与本地法规。
 
 ---
 
-## 它解决什么
+## 每个平台怎么接
 
-做竞品发布复盘时，常见三个坑：只看到通稿看不到评论区、只有一级评论没有楼层、各平台各搜各的。
-这个工具的处理方式是：
-
-1. **统一 schema**：六个平台的记录长得一样，`depth` 直接给到层级；
-2. **父子关系不丢**：父节点缺失记 `depth=-1`（不冒充一级评论），审计里单列"未解析"；
-3. **关键词蓝图**：给一个模型名，自动扩展出公司、创始人、产品、账号矩阵、会议场合；
-4. **官方物料并采**：模型卡、release notes、官网页面，和舆论数据放同一时间轴；
-5. **失败不静默**：抓不到就写明确原因，不写成"0 条"。
+| 平台 | 采集方式 | 需要登录 | 层级 |
+|---|---|---|---|
+| 小红书 | 浏览器 DOM（扫码登录一次） | 是 | 一级（笔记页评论） |
+| B站 | 页面上下文调公开接口 | 建议 | **一级 + 二级 + 更多** |
+| 知乎 | 页面上下文调接口 | 是 | **一级 + 二级** |
+| 微博 | 页面上下文 + 热搜接口 | 搜索需要 | 主帖 |
+| 微信公众号 | 直接抓文章页 | 否（留言需要） | 正文；留言受限 |
+| 抖音 | 热榜接口 + 浏览器 DOM | 搜索需要 | 主帖 / 平铺评论 |
+| YouTube | yt-dlp + youtube-comment-downloader | 否 | **一级 + 二级** |
+| X | 浏览器 DOM（复用 Chrome 登录态） | 是 | 主帖 + 一级回复 |
+| Reddit | 公开归档 api.pullpush.io | 否 | **一级 + 二级 + 更多** |
+| Hacker News | Algolia 官方接口 | 否 | **完整评论树** |
+| 官方物料 | HF / GitHub / 官网公开接口 | 否 | — |
 
 ---
 
@@ -28,11 +33,11 @@
 git clone <this repo> opinion-collect
 cd opinion-collect
 python3 -m pip install -r requirements.txt
-python3 -m playwright install chromium   # 首次需要；X/公众号走浏览器时需要
+python3 -m playwright install chromium      # 浏览器类平台需要
+python3 -m pip install yt-dlp youtube-comment-downloader   # YouTube 需要
 ```
 
-macOS 上如遇到 `CERTIFICATE_VERIFY_FAILED`，装 `certifi` 或确保 `/etc/ssl/cert.pem` 存在即可，
-代码会自动优先使用 certifi。
+macOS 如遇 `CERTIFICATE_VERIFY_FAILED`，装 `certifi` 或确保 `/etc/ssl/cert.pem` 存在即可。
 
 ---
 
@@ -42,121 +47,138 @@ macOS 上如遇到 `CERTIFICATE_VERIFY_FAILED`，装 `certifi` 或确保 `/etc/s
 # 1) 关键词蓝图：给模型名，扩展检索词 + 账号矩阵 + 会议场合
 python3 opinion_collect.py plan "Kimi K3" --days 21
 
-# 2) 各源采集
-python3 opinion_collect.py collect official            # HuggingFace / GitHub / 官网
-python3 opinion_collect.py collect x --from-chrome     # 复用本机 Chrome 的登录态
-python3 opinion_collect.py collect wechat --url "https://mp.weixin.qq.com/s/xxxx"
-python3 opinion_collect.py collect reddit --plan data/plan.json
+# 2) 错峰采集（推荐）：各平台任务打散到时间轴，不互相空等
+python3 opinion_collect.py harvest --plan --minutes 45 --from-chrome --parallel 3
 
-# 3) 合并 + 审计 + 导出
+# 3) 热搜/热榜
+python3 opinion_collect.py hot --platform weibo,x,douyin
+
+# 4) 合并 + 审计 + 导出
 python3 opinion_collect.py normalize
 python3 opinion_collect.py audit
-python3 opinion_collect.py export      # 产出 report.md 与 bundle.json
-python3 opinion_collect.py status      # 一眼看哪个源还没就绪
+python3 opinion_collect.py export
 ```
 
-一条命令跑完（任一步失败不中断其它源）：
+单独采某个平台：
 
 ```bash
-python3 opinion_collect.py run "Kimi K3" --days 30 \
-    --playbook /path/to/crawler-playbook \
-    --url "https://mp.weixin.qq.com/s/xxxx"
+python3 opinion_collect.py collect bilibili --plan --from-chrome
+python3 opinion_collect.py collect x --from-chrome --with-replies
+python3 opinion_collect.py collect hn --plan
+python3 opinion_collect.py collect youtube --query "Kimi K3"
+python3 opinion_collect.py collect wechat --url "https://mp.weixin.qq.com/s/xxxx"
 ```
 
 ---
 
-## 各平台怎么接
+## 登录一次，长期复用
 
-| 平台 | 方式 | 说明 |
-|---|---|---|
-| 小红书 / B站 / 知乎 | `import --playbook <path>` | 复用 [crawler-playbook](https://github.com/Scarlett9826/crawler-playbook) 里已跑通的 MediaCrawler 产物，本工具只做结构归一 |
-| 微信公众号 | `collect wechat --url ...` | 给链接即可；搜狗检索对本机常返回空，工具不硬闯检索 |
-| X | `collect x --from-chrome` | 从本机 Chrome 解密登录态；也可 `--cookie` 或 `login x` |
-| Reddit | `collect reddit` | 走公开归档 `api.pullpush.io`（Reddit 官方 JSON 对非浏览器常返回 403） |
-| 官方物料 | `collect official` | HF 模型卡、GitHub release、官网正文，均无需登录 |
-
-### X 的三种登录方式
+需要登录的平台都走「人工登录一次 + 持久化 profile」，之后不再反复登录：
 
 ```bash
-# A. 直接复用本机 Chrome 已登录的会话（macOS，Keychain 解密，不打印 cookie）
+python3 opinion_collect.py login xiaohongshu --profile .profiles/xiaohongshu
+python3 opinion_collect.py login zhihu       --profile .profiles/zhihu
+python3 opinion_collect.py login weibo       --profile .profiles/weibo
+python3 opinion_collect.py login douyin      --profile .profiles/douyin
+```
+
+登录窗口会一直等到**真的登录成功**才关闭（调用各站 `me` 接口验证，不是看 cookie 在不在）。
+游客也会被下发 `web_session`，只看 cookie 会误判——这是踩过的坑。
+
+X 还可以直接复用本机 Chrome：
+
+```bash
 python3 opinion_collect.py collect x --from-chrome
-
-# B. 接管带调试端口的 Chrome（最接近真人浏览）
 python3 opinion_collect.py collect x --cdp http://127.0.0.1:9222
-
-# C. 在独立 profile 里登录一次，长期复用
-python3 opinion_collect.py login x --profile .profiles/x
 ```
 
-注意 Chrome 136+ 的两条限制：默认配置目录不允许开调试端口（须 `--user-data-dir`）；
-复制出来的配置因 app-bound 加密会丢失 cookie。
+- 小红书**必须**用 profile：它把会话绑设备，把别处的 cookie 注进来会被判「设备登录超限」。
+- Chrome 158 起，默认配置目录不允许开调试端口；复制出来的配置会因 app-bound 加密丢 cookie。
 
 ---
 
-## 输出
+## 错峰采集
 
-- `data/plan.json` —— 检索蓝图（关键词、账号矩阵、会议场合、各平台查询）
-- `data/raw/<platform>.jsonl` —— 各源原始记录（统一 schema）
-- `data/unified.jsonl` —— 合并并按父子关系算好 `depth` 的全量
-- `data/audit.json` —— 各平台主帖 / 一级 / 二级 / 未解析 / 覆盖率
-- `data/report.md` + `data/bundle.json` —— 人读报告与机读汇总
+不按「跑完一个平台再跑下一个」。`harvest` 把任务打散，**不同平台并行、同一平台串行**，
+并遵守每站的最小间隔与每小时上限：
 
-统一字段：
+```bash
+python3 opinion_collect.py harvest --plan --minutes 60 --parallel 3 --from-chrome
+python3 opinion_collect.py harvest --plan --dry-run      # 只看排程
+```
+
+| 平台 | 最小间隔 | 每小时上限 | 单次条数 |
+|---|---:|---:|---:|
+| official / hn / reddit | 0–8s | 6–8 | 8–12 |
+| youtube | 10s | 4 | 3 |
+| bilibili / x | 15–20s | 3–4 | 3–6 |
+| weibo / douyin | 30s | 2 | 3–10 |
+| zhihu | 60s | 1 | 4 |
+| wechat | 120s | 1 | 1 |
+| xiaohongshu | **1800s** | 1 | 3 |
+
+- 被验证页/风险页拦一次，该站冷却 30 分钟；
+- 没有可执行任务时，精确等到下一个解禁时刻，不做固定轮询；
+- 进度写在 `data/harvest_state.json`，中断可续跑；
+- 结果按 `id` 合并，多个任务不互相覆盖。
+
+---
+
+## 输出的统一字段
 
 ```
 platform  kind(post|comment)  id  root_id  parent_id  relation(root|reply|quote)
 text  author  time  like  url  collected_at  source  depth  extra{}
 ```
 
-`depth`：0 主帖，1 一级评论，2 二级回复，≥3 更深，**-1 表示父节点缺失**。
+`depth`：0 主帖，1 一级评论，2 二级回复，≥3 更深，**-1 表示父节点缺失**（不冒充一级评论）。
 
----
+产物：
 
-## 当前验证状态
-
-| 平台 | 状态 |
-|---|---|
-| 小红书 / B站 / 知乎 | 真实数据验证，含二级及更深回复 |
-| X | 真实数据验证：账号页与搜索页主帖 + 详情页一级回复；**二级回复不可得**（见下） |
-| 微信公众号 | 真实文章验证，正文 6,908 字；留言需登录态 |
-| Reddit | 实时验证，含二级 |
-| 官方物料 | 实时验证（HF 模型卡 / GitHub release / 官网） |
-
-33 个单元测试：
-
-```bash
-python3 -m unittest discover -s tests -v
-```
+- `data/raw/<platform>.jsonl` —— 各源统一结构
+- `data/unified.jsonl` —— 合并并算好层级
+- `data/audit.json` —— 主帖 / 一级 / 二级 / 未解析 / 覆盖率
+- `data/report.md` + `data/bundle.json` —— 人读报告与机读汇总
+- `data/hot/<platform>.jsonl` —— 热搜/热榜
 
 ---
 
 ## 已知限制
 
-- **X 二级回复**：详情页把回复平铺渲染，DOM 无嵌套，接口也不再下发 `in_reply_to`，
-  因此只能建一级评论，记录标 `depth_confidence: low`，不做启发式猜测。
-- **小红书/B站/知乎**：依赖 crawler-playbook 的 MediaCrawler 产物。上游 MediaCrawler 已停止维护，
-  需自备可用副本；本工具不内置该代码。
-- **微信留言**：只有开启留言的文章才有，且只展示"精选留言"；接口需登录态，取不到记
-  `error:ret-3:no session`，不写成 0 条。
-- **Reddit**：归档滞后于实时，新帖可能还没有评论；单次返回上限 100。
+- **X 二级回复**：详情页把回复平铺渲染，DOM 无嵌套、接口也不下发 `in_reply_to`，只能建一级，
+  记录标 `depth_confidence: low`，不做启发式猜测。
+- **小红书评论**：默认只搜笔记不开详情页（打不开的页面反复去开只会加重风控），
+  需要评论时显式加 `--with-comments`。
+- **公众号发现**：没有公开检索入口。搜狗微信返回空、各家搜索引擎无直链、第三方站靠 JS 渲染。
+  目前可用的是「今日热榜」的微信热文榜（`--discover`），它是热文而非关键词检索；
+  其余靠 `--url` / `--url-file` 提供链接。
+- **公众号留言**：只有开启留言的文章才有，且需登录态；取不到记 `error:ret-3:no session`，不写 0。
+- **抖音搜索**需要登录；热榜不需要。
+- **微博搜索**需要登录；热搜不需要。
 - **时间近似**：X 的相对时间（`9h` / `Dec 2`）是近似值，记录带 `time_approx`。
+- **平台改版**：DOM 与接口随时会变（X 就改过一次），选择器失效时要跟着改。
 
 ---
 
-## 隐私与合规
+## 反检测与合规
 
-- 仓库不含任何 API key、cookie、登录态或采集数据；`.gitignore` 已排除 `data/`、`.profiles/`。
-- 工具只读取本机浏览器已有的登录态（`--from-chrome`），不索取账号密码。
-- 报告里的用户原话请脱敏后再对外；不要把原始用户数据提交进任何仓库。
-- 请遵守目标平台的用户协议与 robots 约定，控制频率，不用于骚扰或画像。
+详细清单见 [ANTI-DETECTION.md](ANTI-DETECTION.md)，包含 18 项实测触发过的特征与处理方式，
+以及 5 项无法消除的残余风险（TLS 指纹、设备指纹、IP 信誉、账号行为模型、平台改版）。
+
+要点：UA 跟随真实 Chrome 版本、补齐浏览器请求头、间隔随机抖动、单会话串行、
+一次登录长期复用、被拦即停不重试。
+
+- 仓库不含任何 API key、cookie 或采集数据（`.gitignore` 已排除 `data/`、`.profiles/`）。
+- 工具只读取本机浏览器已有的登录态，不索取账号密码。
+- 报告里的用户原话请脱敏后再对外。
 
 ---
 
-## 路线图
+## 测试
 
-- [ ] 分析层：主题编码、立场标注、一页纸简报与完整报告（框架见 `ANALYSIS-FRAMEWORK.md`）
-- [ ] 小红书楼中楼在缺少原生父 id 时的补充定位
-- [ ] X 详情页在接口恢复后自动接上二级回复
+```bash
+python3 -m unittest discover -s tests -v     # 33 项
+```
 
 ## 许可
 

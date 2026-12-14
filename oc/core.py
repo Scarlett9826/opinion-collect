@@ -24,7 +24,11 @@ from __future__ import annotations
 import json
 import ssl
 import time
+import gzip
+import http.client
 import http.cookiejar
+import random
+import zlib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,7 +37,8 @@ from pathlib import Path
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
-PLATFORMS = ("xiaohongshu", "bilibili", "zhihu", "wechat", "x", "reddit", "official")
+PLATFORMS = ("xiaohongshu", "bilibili", "zhihu", "weibo", "wechat", "douyin",
+             "youtube", "x", "reddit", "hn", "official")
 
 # 这些平台天然没有评论层级，或评论取决于对方是否开放，审计时不因“缺二级评论”报警：
 #   official —— 官方物料本身没有评论
@@ -59,6 +64,19 @@ def _ca_file() -> str | None:
 
 
 # ---------------------------------------------------------------- storage
+
+def merge_jsonl(path: Path, rows) -> int:
+    """按 id 合并写入：一次失败的空结果不会覆盖已有数据。"""
+    merged: dict[str, dict] = {}
+    if path.exists():
+        for r in read_jsonl(path):
+            if r.get("id"):
+                merged[str(r["id"])] = r
+    for r in rows:
+        if r.get("id"):
+            merged[str(r["id"])] = r
+    return write_jsonl(path, list(merged.values()))
+
 
 def write_jsonl(path: Path, rows) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,9 +131,11 @@ class Fetcher:
         self.opener = urllib.request.build_opener(*handlers)
 
     def _wait(self, host: str) -> None:
+        """固定间隔本身就是机器特征，这里加 ±40% 抖动。"""
+        target = self.min_interval * random.uniform(0.6, 1.4)
         gap = time.time() - self._last.get(host, 0)
-        if gap < self.min_interval:
-            time.sleep(self.min_interval - gap)
+        if gap < target:
+            time.sleep(target - gap)
         self._last[host] = time.time()
 
     def get(self, url: str, *, accept: str = "application/json",
@@ -126,23 +146,53 @@ class Fetcher:
         last_err = ""
         for attempt in range(self.retries):
             self._wait(host)
-            req = urllib.request.Request(url, headers={
-                "User-Agent": UA, "Accept": accept,
-                "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
-            })
+            req = urllib.request.Request(url, headers=self._headers(accept, url))
             try:
                 with self.opener.open(req, timeout=self.timeout) as r:
-                    return r.status, r.read()
+                    raw = r.read()
+                    enc = (r.headers.get("Content-Encoding") or "").lower()
+                    if "gzip" in enc:
+                        raw = gzip.decompress(raw)
+                    elif "deflate" in enc:
+                        raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+                    return r.status, raw
             except urllib.error.HTTPError as e:
                 last_err = f"HTTP {e.code}"
                 if e.code in (429, 500, 502, 503, 504):
                     time.sleep(2 * (attempt + 1))
                     continue
                 return e.code, b""
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
+            except (urllib.error.URLError, TimeoutError, OSError,
+                    http.client.HTTPException) as e:
                 last_err = type(e).__name__
                 time.sleep(2 * (attempt + 1))
         raise RuntimeError(f"{url} failed after {self.retries} tries: {last_err}")
+
+    @staticmethod
+    def _headers(accept: str, url: str) -> dict:
+        """浏览器会带的头都带上；缺 sec-ch-ua 这类比 UA 更容易暴露。"""
+        major = "158"
+        try:
+            from .session import _chrome_major
+            major = _chrome_major()
+        except Exception:  # noqa: BLE001
+            pass
+        host = urllib.parse.urlsplit(url).netloc
+        doc = "document" if "html" in accept else "empty"
+        return {
+            "User-Agent": UA,
+            "Accept": accept,
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Accept-Encoding": "gzip, deflate",
+            "sec-ch-ua": f'"Chromium";v="{major}", "Google Chrome";v="{major}", "Not?A_Brand";v="99"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": '"macOS"',
+            "sec-fetch-site": "none",
+            "sec-fetch-mode": "navigate" if doc == "document" else "cors",
+            "sec-fetch-dest": doc,
+            "Upgrade-Insecure-Requests": "1",
+            "Referer": f"https://{host}/",
+        }
 
     def get_json(self, url: str, *, params: dict | None = None) -> dict:
         status, body = self.get(url, params=params)

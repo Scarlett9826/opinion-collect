@@ -18,6 +18,14 @@ BASE = "https://api.pullpush.io/reddit"
 PAGE = 100
 
 
+def _ts(v) -> float:
+    """PullPush 的 created_utc 有时是字符串，统一成 float 免得比较报错。"""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _author(d: dict) -> str:
     a = d.get("author")
     return a if isinstance(a, str) else ""
@@ -49,7 +57,7 @@ def search_posts(fetch: Fetcher, query: str, *, subreddits: list[str] | None = N
             for d in batch:
                 if d.get("id"):
                     seen[d["id"]] = d
-            oldest = min((d.get("created_utc") or 0) for d in batch)
+            oldest = min(_ts(d.get("created_utc")) for d in batch)
             if not oldest or (since and oldest <= since):
                 break
             before = int(oldest)
@@ -74,7 +82,7 @@ def fetch_comments(fetch: Fetcher, link_id: str, *, max_pages: int = 6) -> list[
         for d in batch:
             if d.get("id"):
                 out[d["id"]] = d
-        oldest = min((d.get("created_utc") or 0) for d in batch)
+        oldest = min(_ts(d.get("created_utc")) for d in batch)
         if not oldest:
             break
         before = int(oldest) - 1
@@ -102,7 +110,7 @@ def to_records(posts: list[dict], comments_by_post: dict[str, list[dict]],
             "reddit", "post", pid,
             text=(p.get("selftext") or "")[:8000],
             author=_author(p),
-            time=int(p["created_utc"]) if p.get("created_utc") else None,
+            time=int(_ts(p.get("created_utc"))) or None,
             like=p.get("score"),
             url=f"https://www.reddit.com{p.get('permalink','')}" if p.get("permalink") else "",
             source=source,
@@ -116,10 +124,67 @@ def to_records(posts: list[dict], comments_by_post: dict[str, list[dict]],
                 parent_id=_parent_of(c.get("parent_id") or ""),
                 text=(c.get("body") or "")[:8000],
                 author=_author(c),
-                time=int(c["created_utc"]) if c.get("created_utc") else None,
+                time=int(_ts(c.get("created_utc"))) or None,
                 like=c.get("score"),
                 url=f"https://www.reddit.com{c.get('permalink','')}" if c.get("permalink") else "",
                 source=source,
                 extra={"subreddit": c.get("subreddit", "")},
             ))
     return recs
+
+
+# ---------------------------------------------------------------- 备用通道
+# PullPush 对脚本访问限流（429）时改走 Arctic Shift：它不支持关键词检索，
+# 但可以按版块拉最近帖子，再在本地按关键词过滤。
+
+ARCTIC = "https://arctic-shift.photon-reddit.com/api"
+DEFAULT_SUBS = ["LocalLLaMA", "MachineLearning", "singularity"]
+
+
+def arctic_posts(fetch, terms: list[str], *, subs: list[str] | None = None,
+                 limit: int = 50, pages: int = 3) -> list[dict]:
+    subs = subs or DEFAULT_SUBS
+    lowered = [t.lower() for t in terms]
+    out: dict[str, dict] = {}
+    for sub in subs:
+        before = None
+        for _ in range(pages):
+            params = {"subreddit": sub, "limit": limit, "sort": "desc",
+                      "fields": "id,title,created_utc"}   # 字段越多越容易被拒（400/422）
+            if before:
+                params["before"] = before
+            try:
+                d = fetch.get_json(f"{ARCTIC}/posts/search", params=params)
+            except RuntimeError:
+                break
+            batch = d.get("data") or []
+            if not batch:
+                break
+            before = min(int(p.get("created_utc") or 0) for p in batch) - 1
+            for p in batch:
+                blob = str(p.get("title", "")).lower()   # 不带 selftext，否则服务端会超时
+                if any(k in blob for k in lowered):
+                    out[str(p.get("id"))] = p
+            if before <= 0:
+                break
+    return list(out.values())
+
+
+def _arctic_unused(fetch, terms, subs, limit):
+    out: dict[str, dict] = {}
+    for sub in (subs or []):
+        d = {"data": []}
+        for p in d.get("data") or []:
+            blob = f'{p.get("title","")} {p.get("selftext","")}'.lower()
+            if any(k in blob for k in lowered):
+                out[str(p.get("id"))] = p
+    return list(out.values())
+
+
+def arctic_comments(fetch, link_id: str, *, limit: int = 100) -> list[dict]:
+    try:
+        d = fetch.get_json(f"{ARCTIC}/comments/search",
+                           params={"link_id": link_id, "limit": limit})
+    except RuntimeError:
+        return []
+    return d.get("data") or []

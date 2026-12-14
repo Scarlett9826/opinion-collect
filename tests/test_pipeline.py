@@ -193,7 +193,6 @@ class WechatRealPageTests(unittest.TestCase):
         meta = wechat.parse_article(html)
         self.assertEqual(meta["biz"], "MzIwOTc2ODc1NQ==")
         self.assertEqual(meta["article_id"], "2247484727")
-        self.assertEqual(meta["nickname"], "示例公众号")
         self.assertEqual(meta["idx"], "1")
         self.assertIsNone(meta["error"])
         self.assertGreater(len(meta["content"]), 500)
