@@ -242,10 +242,13 @@ def collect_site(data: Path, args, site: str) -> int:
             await page.wait_for_timeout(1500)
             if site == "bilibili":
                 return await bili.collect(page, terms, max_videos=args.max_items,
-                                          reply_pages=args.comment_pages, log=log)
+                                          reply_pages=args.comment_pages,
+                                          sub_reply_pages=max(1, args.comment_pages // 2),
+                                          search_pages=args.search_pages, log=log)
             if site == "zhihu":
                 return await zhihu.collect(page, terms, max_items=args.max_items,
-                                           comment_pages=args.comment_pages, log=log)
+                                           comment_pages=args.comment_pages,
+                                           search_pages=args.search_pages, log=log)
             if site == "weibo":
                 from oc import weibo
                 return await weibo.search(page, terms, limit=args.max_items * 5, log=log)
@@ -255,6 +258,7 @@ def collect_site(data: Path, args, site: str) -> int:
                                            comment_scrolls=args.comment_pages, log=log)
             return await xhs.collect(page, terms, max_notes=args.max_items,
                                      comment_scrolls=args.comment_pages,
+                                     search_scrolls=args.search_pages * 4,
                                      with_comments=getattr(args, "with_comments", False),
                                      log=log)
 
@@ -907,7 +911,10 @@ def main() -> int:
     c.add_argument("--max-scrolls", type=int, default=4, help="X 每页滚动次数")
     c.add_argument("--with-replies", action="store_true", help="X 逐条打开推文抓回复")
     c.add_argument("--max-threads", type=int, default=5, help="最多展开多少条推文")
-    c.add_argument("--max-items", type=int, default=8, help="B站/知乎/小红书 抓多少条主内容")
+    c.add_argument("--max-items", type=int, default=20,
+                   help="每个平台抓多少条主内容（默认 20，对齐 MediaCrawler 的 15）")
+    c.add_argument("--search-pages", type=int, default=3,
+                   help="搜索结果翻几页（B站/知乎/小红书）")
     c.add_argument("--force", action="store_true", help="跳过小红书采集冷却（可能触发风控）")
     c.add_argument("--backend", default="", help="reddit 指定通道：arctic（PullPush 限流时用）")
     c.add_argument("--with-comments", action="store_true",

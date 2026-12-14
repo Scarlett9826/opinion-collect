@@ -91,7 +91,8 @@ async def _blocked(page) -> str:
     return ""
 
 
-async def _notes(page, keyword: str, *, limit: int = 20) -> list[dict]:
+async def _notes(page, keyword: str, *, limit: int = 20,
+                 search_scrolls: int = 8) -> list[dict]:
     import urllib.parse
     url = ("https://www.xiaohongshu.com/search_result?keyword="
            + urllib.parse.quote(keyword))
@@ -101,7 +102,7 @@ async def _notes(page, keyword: str, *, limit: int = 20) -> list[dict]:
     if blocked:
         raise SystemExit(f"xiaohongshu: 页面被拦截（{blocked}）。这不是登录问题，"
                          "换一个网络再试，或稍后重试。")
-    for _ in range(random.randint(2, 4)):
+    for _ in range(max(2, search_scrolls)):
         await page.mouse.wheel(0, random.randint(1600, 2600))
         await page.wait_for_timeout(random.randint(1800, 3500))
     notes = await page.evaluate(NOTE_LINK_JS)
@@ -126,11 +127,12 @@ async def _note_comments(page, note: dict, *, max_scrolls: int = 4) -> list[dict
 
 
 async def collect(page, keywords: list[str], *, per_keyword: int = 20,
-                  max_notes: int = 8, comment_scrolls: int = 4,
-                  with_comments: bool = False, log=print) -> list[dict]:
+                  max_notes: int = 15, comment_scrolls: int = 6,
+                  with_comments: bool = False, search_scrolls: int = 8,
+                  log=print) -> list[dict]:
     notes: dict[str, dict] = {}
     for kw in keywords:
-        got = await _notes(page, kw, limit=per_keyword)
+        got = await _notes(page, kw, limit=per_keyword, search_scrolls=search_scrolls)
         log(f"  xhs 搜索「{kw}」→ {len(got)} 条")
         for n in got:
             notes.setdefault(n["id"], n)

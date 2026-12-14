@@ -21,12 +21,12 @@ POLICIES: dict[str, dict] = {
     "reddit":      {"min_gap": 8,    "hourly": 6,  "quota": 10, "cost": 25},
     "youtube":     {"min_gap": 10,   "hourly": 4,  "quota": 3,  "cost": 60},
     "x":           {"min_gap": 20,   "hourly": 3,  "quota": 6,  "cost": 60},
-    "bilibili":    {"min_gap": 15,   "hourly": 4,  "quota": 3,  "cost": 60},
+    "bilibili":    {"min_gap": 15,   "hourly": 4,  "quota": 15, "cost": 120},
     "weibo":       {"min_gap": 30,   "hourly": 2,  "quota": 10, "cost": 30},
     "douyin":      {"min_gap": 30,   "hourly": 2,  "quota": 3,  "cost": 45},
-    "zhihu":       {"min_gap": 60,   "hourly": 1,  "quota": 4,  "cost": 45},
+    "zhihu":       {"min_gap": 60,   "hourly": 1,  "quota": 15, "cost": 120},
     "wechat":      {"min_gap": 120,  "hourly": 1,  "quota": 1,  "cost": 30},
-    "xiaohongshu": {"min_gap": 1800, "hourly": 1,  "quota": 3,  "cost": 45},
+    "xiaohongshu": {"min_gap": 1800, "hourly": 1,  "quota": 12, "cost": 180},
 }
 
 # 被验证页/风险页拦过之后，该站冷却多久（秒）

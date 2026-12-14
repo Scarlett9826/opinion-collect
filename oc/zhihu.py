@@ -22,11 +22,11 @@ async def _get(page, url: str) -> dict:
     return r.get("json") or {}
 
 
-async def _search(page, keyword: str, *, limit: int = 20) -> list[dict]:
+async def _search(page, keyword: str, *, limit: int = 20, offset: int = 0) -> list[dict]:
     import urllib.parse
     q = urllib.parse.quote(keyword)
     data = await _get(page, "https://www.zhihu.com/api/v4/search_v3"
-                            f"?t=general&q={q}&correction=1&offset=0&limit={limit}")
+                            f"?t=general&q={q}&correction=1&offset={offset}&limit={limit}")
     out = []
     for item in data.get("data") or []:
         obj = item.get("object") or {}
@@ -95,16 +95,23 @@ async def _child_comments(page, cid: str, *, limit: int = 20) -> list[dict]:
 
 
 async def collect(page, keywords: list[str], *, per_keyword: int = 20,
-                  max_items: int = 8, comment_pages: int = 2,
-                  child_limit: int = 20, log=print) -> list[dict]:
+                  max_items: int = 20, comment_pages: int = 5,
+                  child_limit: int = 20, search_pages: int = 3,
+                  log=print) -> list[dict]:
     items: dict[str, dict] = {}
     for kw in keywords:
-        got = await _search(page, kw, limit=per_keyword)
-        answers = [x for x in got if x["type"] == "answer"]
-        articles = [x for x in got if x["type"] == "article"]
-        log(f"  zhihu 搜索「{kw}」→ {len(got)} 条（回答 {len(answers)} / 文章 {len(articles)}）")
-        for it in answers + articles:
-            items.setdefault(f'{it["type"]}:{it["id"]}', it)
+        for pn in range(max(1, search_pages)):
+            got = await _search(page, kw, limit=per_keyword, offset=pn * per_keyword)
+            if not got:
+                break
+            answers = [x for x in got if x["type"] == "answer"]
+            articles = [x for x in got if x["type"] == "article"]
+            log(f"  zhihu 搜索「{kw}」第 {pn+1} 页 → {len(got)} 条"
+                f"（回答 {len(answers)} / 文章 {len(articles)}）")
+            for it in answers + articles:
+                items.setdefault(f'{it["type"]}:{it["id"]}', it)
+            if len(items) >= max_items:
+                break
         if len(items) >= max_items:
             break
 

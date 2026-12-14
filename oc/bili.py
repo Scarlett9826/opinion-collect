@@ -102,15 +102,21 @@ def _comment_record(c, *, bvid: str, bvid_url: str, parent: str, like_key="like"
 
 
 async def collect(page, keywords: list[str], *, per_keyword: int = 20,
-                  max_videos: int = 10, reply_pages: int = 3,
-                  sub_reply_pages: int = 1, log=print) -> list[dict]:
-    """按关键词搜视频，再逐个取评论。"""
+                  max_videos: int = 20, reply_pages: int = 5,
+                  sub_reply_pages: int = 2, search_pages: int = 3,
+                  log=print) -> list[dict]:
+    """按关键词搜视频（分页），再逐个取评论。"""
     videos: dict[str, dict] = {}
     for kw in keywords:
-        got = await _search(page, kw)
-        log(f"  bilibili 搜索「{kw}」→ {len(got)} 条")
-        for v in got:
-            videos.setdefault(v["bvid"], v)
+        for pn in range(1, max(1, search_pages) + 1):
+            got = await _search(page, kw, page_no=pn)
+            if not got:
+                break
+            log(f"  bilibili 搜索「{kw}」第 {pn} 页 → {len(got)} 条")
+            for v in got:
+                videos.setdefault(v["bvid"], v)
+            if len(videos) >= max_videos:
+                break
         if len(videos) >= max_videos:
             break
 
