@@ -388,7 +388,36 @@ def collect_reddit(data: Path, args) -> int:
     return 0
 
 
+def collect_wechat_sogou(data: Path, args) -> int:
+    """经搜狗微信搜索发现并抓取公众号文章（有头浏览器，可能需要人工过验证码）。"""
+    import asyncio
+    from oc import session, wechat_sogou
+
+    plan = load_plan(data, args.plan)
+    terms = keywords.search_terms(plan) if plan else []
+    if args.query:
+        terms.insert(0, args.query)
+    terms = [x for x in dict.fromkeys(terms) if x][:args.max_queries]
+    if not terms:
+        log("wechat: 没有检索词，用 --query 或先运行 plan")
+        return 1
+
+    profile = getattr(args, "profile", "") or ".profiles/wechat"
+
+    async def run():
+        async with session.page_session(profile=profile, headless=False) as page:
+            return await wechat_sogou.collect(page, terms,
+                                               max_per_query=args.max_items, log=log)
+
+    rows = asyncio.run(run())
+    merge_jsonl(raw_path(data, "wechat"), rows)
+    log(f"wechat: 新增 {len(rows)} 篇 -> {raw_path(data, 'wechat')}")
+    return 0 if rows else 1
+
+
 def collect_wechat(data: Path, args) -> int:
+    if getattr(args, "sogou", False):
+        return collect_wechat_sogou(data, args)
     if not getattr(args, "profile", ""):
         args.profile = ".profiles/wechat"
     urls = list(getattr(args, "url", []) or [])
@@ -898,6 +927,8 @@ def main() -> int:
                    help="每行一个公众号链接的文本文件（批量）")
     c.add_argument("--discover", action="store_true",
                    help="从今日热榜的微信热文榜自动发现文章链接")
+    c.add_argument("--sogou", action="store_true",
+                   help="经搜狗微信搜索按关键词发现文章（有头浏览器，可能需要人工过验证码）")
     c.add_argument("--gap", type=float, default=5.0,
                    help="公众号两次抓取之间的最小间隔秒数（默认 5）")
     c.add_argument("--from-playbook", default="")

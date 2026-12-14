@@ -149,9 +149,17 @@ text  author  time  like  url  collected_at  source  depth  extra{}
   记录标 `depth_confidence: low`，不做启发式猜测。
 - **小红书评论**：默认只搜笔记不开详情页（打不开的页面反复去开只会加重风控），
   需要评论时显式加 `--with-comments`。
-- **公众号发现**：没有公开检索入口。搜狗微信返回空、各家搜索引擎无直链、第三方站靠 JS 渲染。
-  目前可用的是「今日热榜」的微信热文榜（`--discover`），它是热文而非关键词检索；
-  其余靠 `--url` / `--url-file` 提供链接。
+- **公众号发现**：搜狗微信搜索接口目前**返回 HTTP 200 + 空响应**（`Content-Type: text/plain`,
+  `Content-Length: 0`），裸请求、带 cookie、带 Referer、真实浏览器内请求都一样；
+  其首页仍可访问（68 KB），说明是搜索接口被服务端关闭，不是本地网络问题。
+  MediaCrawler 本身**没有微信模块**（`media_platform` 只有 xhs/douyin/kuaishou/tieba/weibo/zhihu），
+  所以复用它也拿不到微信。
+
+  可用的两条路：
+  1. `--discover`：抓「今日热榜」的微信 24 小时热文榜，能拿到 30 条真实文章链接（已验证可抓正文）；
+  2. `--url` / `--url-file`：直接给文章链接，最可靠。
+
+  `--sogou` 仍保留实现，若搜狗恢复可直接用。
 - **公众号留言**：只有开启留言的文章才有，且需登录态；取不到记 `error:ret-3:no session`，不写 0。
 - **抖音搜索**需要登录；热榜不需要。
 - **微博搜索**需要登录；热搜不需要。
